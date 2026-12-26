@@ -39,10 +39,13 @@ struct ProcessingSettingsView: View {
             Section {
                 Stepper("Ends after \(processor.gapMinutes) min of silence", value: $processor.gapMinutes, in: 1...15)
                 Toggle("Delete recordings with no speech", isOn: $processor.deleteSilence)
+                Toggle("Delete audio after transcribing", isOn: $processor.deleteTranscribed)
             } header: {
                 Text("Conversations")
             } footer: {
-                Text("Recordings with no speech in them are deleted once checked. Audio with speech is kept so you can listen back.")
+                Text(processor.deleteTranscribed
+                    ? "Audio is deleted once everything in it is transcribed, including recordings you already have. You can't listen back or transcribe again. If transcribing fails, the audio is kept."
+                    : "Recordings with no speech in them are deleted once checked. Audio with speech is kept so you can listen back.")
             }
 
             Section {

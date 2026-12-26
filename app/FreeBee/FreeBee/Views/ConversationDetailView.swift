@@ -225,7 +225,9 @@ struct ConversationDetailView: View {
                 if conversation.stage == .summarized && !conversation.lines.isEmpty && NoteTaker.availability == .available {
                     Button("Summarize Again", systemImage: "sparkles") { Task { await store.processor.resummarize(conversation) } }
                 }
-                Button("Transcribe Again", systemImage: "text.word.spacing") { Task { await store.processor.retranscribe(conversation) } }
+                if store.processor.hasAudio(conversation) {
+                    Button("Transcribe Again", systemImage: "text.word.spacing") { Task { await store.processor.retranscribe(conversation) } }
+                }
                 Divider()
                 Button("Delete…", systemImage: "trash", role: .destructive) { confirmDelete = true }
             } label: {

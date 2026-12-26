@@ -185,3 +185,17 @@ func runsTheModels() async throws {
         print("Foundation Models:", NoteTaker.availability)
     }
 }
+
+@Test func audioIsFinishedOnlyOnceEverythingInItIsTranscribed() {
+    let speech = [region(10, 20), region(300, 330)]
+    let through = t0.addingTimeInterval(330.001)
+    #expect(AudioRetention.isFinished(speech: speech, through: through, waiting: []))
+    // Another conversation in the same recording still needs its transcript.
+    #expect(!AudioRetention.isFinished(speech: speech, through: through, waiting: [region(290, 400)]))
+    // One elsewhere doesn't matter.
+    #expect(AudioRetention.isFinished(speech: speech, through: through, waiting: [region(900, 950)]))
+    // The last stretch may still be part of a conversation that's going on.
+    #expect(!AudioRetention.isFinished(speech: speech, through: t0.addingTimeInterval(20.001), waiting: []))
+    // No speech at all.
+    #expect(AudioRetention.isFinished(speech: [], through: .distantPast, waiting: []))
+}

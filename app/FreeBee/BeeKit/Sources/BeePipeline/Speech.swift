@@ -93,6 +93,17 @@ public struct ConversationPlanner: Sendable {
     }
 }
 
+/// Decides when a recording's audio has done its job, for deleting it after transcription.
+public enum AudioRetention {
+    /// True once all of the recording's speech has been sorted into conversations (`through`, the planner's
+    /// watermark) and none of it belongs to a conversation still `waiting` for its transcript.
+    public static func isFinished(speech: [DateInterval], through: Date, waiting: [DateInterval]) -> Bool {
+        speech.allSatisfy { region in
+            region.end <= through && !waiting.contains { $0.start < region.end && $0.end > region.start }
+        }
+    }
+}
+
 /// Cuts a stretch out of a recording, to delete one conversation's audio. A recording is a run of
 /// fixed-length frames, so time maps to frames. What's left on either side is kept only if it holds
 /// speech (another conversation's, or one not planned yet); without any, it was silence.

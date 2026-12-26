@@ -100,6 +100,11 @@ final class Processor {
         didSet { UserDefaults.standard.set(deleteSilence, forKey: "deleteSilence") }
     }
 
+    /// Delete audio with speech too, once everything in it has been transcribed.
+    var deleteTranscribed: Bool {
+        didSet { UserDefaults.standard.set(deleteTranscribed, forKey: "deleteTranscribed") }
+    }
+
     var isRunning: Bool { progress != nil }
     private(set) var owner: Owner = .foreground
 
@@ -123,6 +128,7 @@ final class Processor {
         engine = defaults.string(forKey: "engine").flatMap(EngineChoice.init(rawValue:)) ?? .parakeet
         gapMinutes = defaults.object(forKey: "gapMinutes") as? Int ?? 2
         deleteSilence = defaults.object(forKey: "deleteSilence") as? Bool ?? true
+        deleteTranscribed = defaults.bool(forKey: "deleteTranscribed")
     }
 
     // MARK: - running
@@ -216,6 +222,7 @@ final class Processor {
                 done += 1
             }
             planConversations()
+            deleteFinishedAudio()
             total = done + backlog.units
 
             for conversation in conversations(in: .pending) {
@@ -224,6 +231,7 @@ final class Processor {
                 do {
                     try await transcribe(conversation)
                     tally.transcribed += 1
+                    deleteFinishedAudio()
                 } catch let error as PipelineError {
                     if case .modelUnavailable = error { throw error }
                     fail(conversation, error)
@@ -313,6 +321,8 @@ final class Processor {
         return (try? context.fetch(descriptor)) ?? []
     }
 
+    private static let unreadable = "unreadable"
+
     private func scan(_ segment: AudioSegment) async throws {
         let url = segment.url
         guard FileManager.default.fileExists(atPath: url.path) else {
@@ -321,7 +331,24 @@ final class Processor {
             try context.save()
             return
         }
-        let samples = try await Task.detached(priority: .utility) { try AudioLoader.samples(from: url) }.value
+        let samples: [Float]
+        do {
+            samples = try await Task.detached(priority: .utility) { try AudioLoader.samples(from: url) }.value
+        } catch let error as PipelineError {
+            guard case .unreadableAudio = error else { throw error }
+            // One bad recording mustn't hold up the rest on every run. An empty one (the app was killed as it
+            // started) goes; anything else stays on disk.
+            segment.scanned = true
+            if segment.bytes == 0 {
+                try? FileManager.default.removeItem(at: url)
+                segment.audioDeleted = true
+            } else {
+                segment.closeReason = Processor.unreadable
+                onLog?("Skipped \(segment.file): \(error.localizedDescription)")
+            }
+            try context.save()
+            return
+        }
         let regions = try await scanner.speech(in: samples)
         segment.regions = regions
         segment.speechSeconds = regions.reduce(0) { $0 + $1.duration }
@@ -411,6 +438,9 @@ final class Processor {
     }
 
     private func transcribe(_ conversation: Conversation) async throws {
+        let pieces = audioPieces(for: conversation)
+        // Without its audio there's nothing to transcribe, and an empty result would replace the transcript.
+        guard !pieces.isEmpty else { throw PipelineError.unreadableAudio("it isn't on this iPhone anymore") }
         let engine = try await loadedASR()
         try await separator.prepare(placement)
         let profiles = ((try? context.fetch(FetchDescriptor<SpeakerProfile>())) ?? []).map(\.voiceprint)
@@ -418,7 +448,7 @@ final class Processor {
         // Speakers are found per piece, then tied together across pieces by voice.
         var clusters: [(label: String, centroid: [Float], seconds: TimeInterval, loudness: Float)] = []
         var utterances: [Utterance] = []
-        for piece in audioPieces(for: conversation) {
+        for piece in pieces {
             try Task.checkCancellation()
             let audio = try await Task.detached(priority: .utility) {
                 var audio = SplicedAudio()
@@ -661,7 +691,10 @@ final class Processor {
         await process()
     }
 
+    func hasAudio(_ conversation: Conversation) -> Bool { !audioPieces(for: conversation).isEmpty }
+
     func retranscribe(_ conversation: Conversation) async {
+        guard hasAudio(conversation) else { return }
         conversation.stage = .pending
         conversation.attempts = 0
         try? context.save()
@@ -669,6 +702,28 @@ final class Processor {
     }
 
     // MARK: - deleting
+
+    /// With `deleteTranscribed` on, deletes every recording that nothing is waiting on. A conversation that
+    /// couldn't be transcribed keeps its audio. Each run checks them all, so an interrupted one is made up for.
+    private func deleteFinishedAudio() {
+        guard deleteTranscribed else { return }
+        let through = UserDefaults.standard.object(forKey: Processor.watermarkKey) as? Date ?? .distantPast
+        let waiting = (conversations(in: .pending) + conversations(in: .failed)).map { DateInterval(start: $0.start, end: max($0.start, $0.end)) }
+        let segments = (try? context.fetch(FetchDescriptor<AudioSegment>(predicate: #Predicate { $0.scanned && !$0.isOpen && !$0.audioDeleted }))) ?? []
+        for segment in segments where segment.closeReason != Processor.unreadable {
+            let speech = segment.regions.map {
+                DateInterval(start: segment.start.addingTimeInterval($0.start), end: segment.start.addingTimeInterval($0.end))
+            }
+            guard AudioRetention.isFinished(speech: speech, through: through, waiting: waiting) else { continue }
+            do {
+                if FileManager.default.fileExists(atPath: segment.url.path) { try FileManager.default.removeItem(at: segment.url) }
+                segment.audioDeleted = true
+            } catch {
+                onLog?("Couldn't delete the audio in \(segment.file): \(error.localizedDescription)")
+            }
+        }
+        try? context.save()
+    }
 
     func deleteEverything() {
         try? FileManager.default.removeItem(at: Library.recordings)
