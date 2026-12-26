@@ -100,6 +100,15 @@ xcrun devicectl device process launch --device <udid> --terminate-existing <your
 plans conversations again from that time (for speech an older build dropped; it duplicates any conversation
 already made from that stretch).
 
+## Ratings
+
+Rate a conversation Right, Wrong or Not Sure, and say what went wrong. Tap a speaker and choose "This Is TV or Media" to
+keep that voice out of the summary and to-dos, which are written again. By default ratings stay on the iPhone.
+
+To collect them on your own Mac, run the receiver in [`evals/`](../../evals) and build with
+`BEE_EVAL_HOST=<host>:<port>`. It gets ratings and counts, never audio, and what was said only for conversations you
+share as examples. It also lets an MCP client read them with a token limited to the scopes you pick.
+
 ## What's where
 
 Four tabs: **Bee**, **Conversations**, **To-dos** (badged with what's open) and **Settings**.
