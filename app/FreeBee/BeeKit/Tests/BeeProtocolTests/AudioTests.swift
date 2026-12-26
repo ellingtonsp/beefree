@@ -170,3 +170,37 @@ private let haveCapture = [rawCapture, macDecode, secrets].allSatisfy { FileMana
     #expect(stream.firstPacketHadSync == true)
     #expect(decoded == (try Data(contentsOf: macDecode)))
 }
+
+/// The Eclipse's sequence number counts 16-byte cipher blocks, not packets.
+private func eclipsePackets(for stream: Data, cipher: AudioCipher) throws -> [Data] {
+    var packets: [Data] = [], sequence: UInt32 = 0, offset = 0
+    let bytes = [UInt8](stream)
+    while offset < bytes.count {
+        let chunk = Data(bytes[offset..<min(offset + 491, bytes.count)])
+        packets.append(try cipher.encrypt(chunk, sequence: sequence))
+        sequence += UInt32((chunk.count + 15) / 16)
+        offset += chunk.count
+    }
+    return packets
+}
+
+@Test func eclipseBlockNumbersArentLoss() throws {
+    let frames = syntheticFrames(120)
+    let cipher = try AudioCipher(key: testKey, nonce: testNonce)
+    var all = try eclipsePackets(for: frames.reduce(Data(), +), cipher: cipher)
+    var stream = try AudioStream(key: testKey, nonce: testNonce)
+    var out: [Data] = []
+    for packet in all { out += try stream.receive(packet) }
+    #expect(out == Array(frames.dropFirst(3)))
+    #expect(stream.stats.lostPackets == 0)
+    #expect(stream.stats.tornFrames == 0)
+
+    // A packet that really is lost still counts, once, and costs only the frames it touched.
+    all.remove(at: 20)
+    var lossy = try AudioStream(key: testKey, nonce: testNonce)
+    var kept: [Data] = []
+    for packet in all { kept += try lossy.receive(packet) }
+    #expect(lossy.stats.lostPackets == 1)
+    #expect(kept.count >= frames.count - 3 - 4)
+    #expect(kept.allSatisfy(frames.contains))
+}

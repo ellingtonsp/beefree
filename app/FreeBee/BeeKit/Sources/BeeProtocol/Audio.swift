@@ -247,6 +247,10 @@ public struct AudioStream: Sendable {
     /// The first packet of a fresh stream (sequence 0) decrypted to an ADTS sync word: key and nonce are right.
     public private(set) var firstPacketHadSync: Bool?
     private var reassembler: ADTSReassembler
+    /// Older Bees number packets 0, 1, 2. The Eclipse numbers the 16-byte cipher blocks, so each packet's number
+    /// is the last one's plus the blocks it held. Nil until two packets in a row have shown which.
+    private var countsBlocks: Bool?
+    private var lastBlocks: UInt32 = 1
 
     public init(key: Data, nonce: Data, skipFrames: Int = 3) throws {
         cipher = try AudioCipher(key: key, nonce: nonce)
@@ -271,13 +275,22 @@ public struct AudioStream: Sendable {
             } else if sequence < last {
                 stats.restarts += 1
                 reassembler.restart()
-            } else if sequence > last + 1 {
-                stats.lostPackets += Int(sequence - last - 1)
-                reassembler.discontinuity()
+            } else {
+                let step = sequence - last
+                if countsBlocks == nil, lastBlocks > 1, step == 1 || step == lastBlocks { countsBlocks = step == lastBlocks }
+                let expected = countsBlocks == true ? lastBlocks : 1
+                if step != expected {
+                    // In blocks, a lost packet's size isn't known; assume it was like the last one.
+                    stats.lostPackets += countsBlocks == true
+                        ? max(1, Int((Double(step) / Double(lastBlocks)).rounded()) - 1)
+                        : Int(step - 1)
+                    reassembler.discontinuity()
+                }
             }
         }
         if sequence == 0 { firstPacketHadSync = plaintext.count >= 2 && plaintext[plaintext.startIndex] == 0xFF && plaintext[plaintext.startIndex + 1] & 0xF0 == 0xF0 }
         lastSequence = sequence
+        lastBlocks = UInt32(max(1, (plaintext.count + 15) / 16))
         let frames = reassembler.feed(plaintext)
         stats.frames += frames.count
         stats.resyncBytes = reassembler.resyncBytes

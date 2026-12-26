@@ -5,10 +5,11 @@ public enum Hardware: String, Codable, Hashable, Sendable {
     case legacy
     case frontier
 
-    /// Frontier boards report hardware revision 3 (Frontier C) or 4 (Frontier D).
+    /// Frontier boards report hardware revision 3 (Frontier C) or 4 (Frontier D). The Eclipse reports 5 and
+    /// advertises as Frontier.
     public init?(revision: Int) {
         switch revision {
-        case 3, 4: self = .frontier
+        case 3, 4, 5: self = .frontier
         case 0...2: self = .legacy
         default: return nil
         }

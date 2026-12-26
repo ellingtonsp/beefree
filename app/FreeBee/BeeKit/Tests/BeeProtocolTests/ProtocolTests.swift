@@ -105,6 +105,8 @@ func hex(_ text: String) -> Data { Data(hex: text)! }
     #expect(version.description == "0.6.5")
     #expect(version.hardwareRevision == 4)
     #expect(Hardware(revision: 4) == .frontier)
+    #expect(Hardware(revision: 5) == .frontier) // Eclipse
+    #expect(Hardware(revision: 6) == nil)
     #expect(Hardware(revision: 1) == .legacy)
     #expect(FirmwareVersion("0.6.1.0") == FirmwareVersion(major: 0, minor: 6, patch: 1))
 }
