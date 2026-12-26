@@ -113,6 +113,10 @@ final class Processor {
     @ObservationIgnored var onLog: ((String) -> Void)?
     /// A day's digest was written (or rewritten).
     @ObservationIgnored var onDigest: ((DayNote) -> Void)?
+    /// A rating changed, or a rated conversation was deleted.
+    @ObservationIgnored var onEval: (() -> Void)?
+    @ObservationIgnored var onEvalDeleted: (([UUID]) -> Void)?
+    @ObservationIgnored var isDemo: () -> Bool = { false }
 
     @ObservationIgnored private let context: ModelContext
     @ObservationIgnored private let scanner = SpeechScanner()
@@ -546,7 +550,22 @@ final class Processor {
         let origin = conversation.start
         let lines = conversation.sortedLines
         let bookmarks = Self.bookmarks(for: conversation, context: context)
-        let utterances = lines.map { line in
+        // What the user marked as TV stays out of the notes.
+        let media = conversation.mediaVoices
+        let spoken = lines.filter { !media.contains($0.speaker) }
+        if spoken.isEmpty, !media.isEmpty {
+            for todo in conversation.todos { context.delete(todo) }
+            conversation.title = "TV or media"
+            conversation.summary = nil
+            conversation.topics = []
+            conversation.soundsLikeMedia = true
+            conversation.notesError = nil
+            conversation.stage = .summarized
+            noteChange(conversation)
+            try context.save()
+            return
+        }
+        let utterances = spoken.map { line in
             let marked = bookmarks.contains { Self.line(line, covers: $0) }
             return Utterance(
                 speaker: line.speaker,
@@ -556,7 +575,7 @@ final class Processor {
         }
         do {
             let notes = try await NoteTaker().notes(for: utterances, names: conversation.speakerNames)
-            apply(notes, to: conversation, lines: lines)
+            apply(notes, to: conversation, lines: spoken)
         } catch let error as PipelineError {
             switch error {
             case .rateLimited, .cancelled: throw error
@@ -568,6 +587,7 @@ final class Processor {
             conversation.notesError = error.localizedDescription
         }
         conversation.stage = .summarized
+        noteChange(conversation)
         try context.save()
     }
 
@@ -575,11 +595,14 @@ final class Processor {
         conversation.title = notes.title
         conversation.summary = notes.summary
         conversation.topics = notes.topics
-        conversation.soundsLikeMedia = notes.soundsLikeMedia
+        if conversation.guessedMedia == nil { conversation.guessedMedia = notes.soundsLikeMedia }
+        // With the TV's voices taken out, what's left is people.
+        let media = conversation.mediaMark ?? (conversation.mediaVoices.isEmpty ? notes.soundsLikeMedia : false)
+        conversation.soundsLikeMedia = media
         conversation.notesError = nil
         for todo in conversation.todos { context.delete(todo) }
         // Nothing from the TV goes in the inbox.
-        guard !notes.soundsLikeMedia else { return }
+        guard !media else { return }
         for item in notes.actionItems where !item.task.isEmpty {
             let todo = TodoItem(item, quoteTime: Self.locate(item.quote, in: lines), created: conversation.end)
             context.insert(todo)
@@ -666,9 +689,11 @@ final class Processor {
         }
         speakers[index].isMe = asMe
         speakers[index].guessedMe = false
+        speakers[index].isMedia = nil
         speakers[index].name = asMe ? nil : name
         speakers[index].profile = profile.id
         conversation.speakers = speakers
+        noteChange(conversation)
         try? context.save()
     }
 
@@ -681,6 +706,91 @@ final class Processor {
         speakers[index].number = (speakers.map(\.number).max() ?? 0) + 1
         conversation.speakers = speakers
         try? context.save()
+    }
+
+    // MARK: - ratings and corrections
+
+    /// A rated conversation changed, so the Mac's copy of its rating is out of date.
+    private func noteChange(_ conversation: Conversation) {
+        guard conversation.rating != nil else { return }
+        conversation.evalDirty = true
+        onEval?()
+    }
+
+    /// Conversations from before this was recorded still hold the model's answer, until something is corrected.
+    private func keepFirstGuess(_ conversation: Conversation) {
+        if conversation.guessedMedia == nil, conversation.stage == .summarized { conversation.guessedMedia = conversation.soundsLikeMedia }
+    }
+
+    func rate(_ conversation: Conversation, _ rating: EvalRating?) {
+        keepFirstGuess(conversation)
+        let wasRated = conversation.rating != nil
+        conversation.ratingRaw = rating?.rawValue
+        if rating != .wrong { conversation.reasonsRaw = [] }
+        if isDemo() { conversation.evalDemo = true }
+        if rating == nil {
+            conversation.evalShared = false
+            conversation.evalDirty = false
+        }
+        try? context.save()
+        if rating == nil, wasRated { onEvalDeleted?([conversation.id]) } else { noteChange(conversation) }
+        try? context.save()
+    }
+
+    func setReason(_ reason: EvalReason, _ on: Bool, in conversation: Conversation) {
+        var reasons = conversation.reasons
+        if on { reasons.insert(reason) } else { reasons.remove(reason) }
+        conversation.reasonsRaw = EvalReason.allCases.filter(reasons.contains).map(\.rawValue)
+        noteChange(conversation)
+        try? context.save()
+    }
+
+    func share(_ conversation: Conversation, _ on: Bool) {
+        conversation.evalShared = on
+        noteChange(conversation)
+        try? context.save()
+    }
+
+    /// "This voice is the TV": its lines leave the summary and to-dos, which are written again.
+    func setMedia(_ label: String, _ on: Bool, in conversation: Conversation) async {
+        var speakers = conversation.speakers
+        guard let index = speakers.firstIndex(where: { $0.label == label }) else { return }
+        keepFirstGuess(conversation)
+        speakers[index].isMedia = on ? true : nil
+        if on {
+            speakers[index].isMe = false
+            speakers[index].guessedMe = false
+            if speakers[index].number == 0 { speakers[index].number = (speakers.map(\.number).max() ?? 0) + 1 }
+        }
+        conversation.speakers = speakers
+        conversation.mediaMark = nil
+        await corrected(conversation, media: !conversation.mediaVoices.isEmpty)
+    }
+
+    /// The whole conversation was (or wasn't) TV or media.
+    func setMedia(_ on: Bool, in conversation: Conversation) async {
+        keepFirstGuess(conversation)
+        conversation.mediaMark = on
+        conversation.soundsLikeMedia = on
+        await corrected(conversation, media: on != conversation.guessedMedia)
+    }
+
+    /// A correction is a rating too, unless the user already gave one. Undoing it takes that back.
+    private func corrected(_ conversation: Conversation, media wrong: Bool) async {
+        if wrong {
+            if conversation.rating != .wrong { rate(conversation, .wrong) }
+            setReason(.media, true, in: conversation)
+        } else if conversation.reasons.contains(.media) {
+            setReason(.media, false, in: conversation)
+            if conversation.reasons.isEmpty { rate(conversation, nil) }
+        }
+        // The day's digest may quote it.
+        let day = Calendar.current.startOfDay(for: conversation.start)
+        try? context.delete(model: DayNote.self, where: #Predicate { $0.day == day })
+        if conversation.mediaMark == true { for todo in conversation.todos { context.delete(todo) } }
+        if conversation.stage == .summarized, !conversation.lines.isEmpty, conversation.mediaMark != true { conversation.stage = .transcribed }
+        try? context.save()
+        await process()
     }
 
     /// Notes again (after renaming speakers, say).
@@ -732,12 +842,14 @@ final class Processor {
         for segment in (try? context.fetch(FetchDescriptor<AudioSegment>())) ?? [] where segment.id != open {
             context.delete(segment)
         }
+        let rated = ((try? context.fetch(FetchDescriptor<Conversation>())) ?? []).filter { $0.rating != nil }.map(\.id)
         try? context.delete(model: TranscriptLine.self)
         try? context.delete(model: TodoItem.self)
         try? context.delete(model: Conversation.self)
         try? context.delete(model: DayNote.self)
         UserDefaults.standard.removeObject(forKey: Processor.watermarkKey)
         try? context.save()
+        onEvalDeleted?(rated)
     }
 
     /// Deletes a conversation with its transcript and to-dos. Its day's digest may quote it, so that's
@@ -749,6 +861,7 @@ final class Processor {
             cutAudio(from: conversation.start.addingTimeInterval(-1), to: conversation.end.addingTimeInterval(1))
         }
         let day = Calendar.current.startOfDay(for: conversation.start)
+        if conversation.rating != nil { onEvalDeleted?([conversation.id]) }
         context.delete(conversation)
         try? context.delete(model: DayNote.self, where: #Predicate { $0.day == day })
         try? context.save()

@@ -77,6 +77,7 @@ final class BeeStore {
     var hasKeyForThisBee: Bool { status.deviceID.map { storedKeys[$0] != nil } ?? false }
 
     @ObservationIgnored let container: ModelContainer
+    let evals: EvalSync
     @ObservationIgnored private let log: EventLog
     @ObservationIgnored let alerts = Alerts()
     @ObservationIgnored private var central: BeeCentral?
@@ -118,6 +119,7 @@ final class BeeStore {
         }
         log = EventLog(context: container.mainContext)
         processor = Processor(context: container.mainContext)
+        evals = EvalSync(context: container.mainContext)
         audio = AudioCapture(recorder: recorder)
         setUpCapture()
         if preview || UserDefaults.standard.bool(forKey: BeeStore.demoKey) {
@@ -920,6 +922,9 @@ final class BeeStore {
 
     private func setUpCapture() {
         processor.openSegmentID = { [weak self] in self?.recorder.current?.id }
+        processor.isDemo = { [weak self] in self?.isDemo == true }
+        processor.onEval = { [weak self] in self?.evals.push() }
+        processor.onEvalDeleted = { [weak self] ids in self?.evals.forget(ids) }
         processor.onLog = { [weak self] text in self?.log.note(.other, text) }
         processor.onDigest = { [weak self] note in
             guard Calendar.current.isDateInToday(note.day) else { return }

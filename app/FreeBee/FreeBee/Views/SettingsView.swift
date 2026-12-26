@@ -72,10 +72,29 @@ struct SettingsView: View {
                     Text("The event log records the Bee's button, battery and connection, kept 60 days. Radio settings are untested writes.")
                 }
 
+                if EvalSync.isAvailable {
+                    @Bindable var evals = store.evals
+                    Section {
+                        Toggle("Send ratings to your Mac", isOn: $evals.enabled)
+                        if let sent = evals.lastSent { LabeledContent("Last sent", value: sent.formatted(.relative(presentation: .named))) }
+                        if evals.waiting > 0 { LabeledContent("Waiting", value: "\(evals.waiting)") }
+                    } header: {
+                        Text("Ratings")
+                    } footer: {
+                        if evals.enabled, let problem = evals.problem {
+                            Text("Couldn't reach your Mac: \(problem) FreeBee will try again.")
+                        } else {
+                            Text("Ratings and counts only, over your private network. What was said goes only with conversations you share as examples.")
+                        }
+                    }
+                }
+
                 Section {
                     LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "–")
                 } footer: {
-                    Text("FreeBee talks only to your Bee. There's no account or server: audio, transcripts, notes, the event log and the key stay on this iPhone. The one download is the Parakeet speech model.")
+                    Text(EvalSync.isAvailable
+                        ? "There's no account. Audio, the event log and the key stay on this iPhone. Ratings go to your own Mac if you turn that on, with what was said only for conversations you share."
+                        : "FreeBee talks only to your Bee. There's no account or server: audio, transcripts, notes, the event log and the key stay on this iPhone. The one download is the Parakeet speech model.")
                 }
             }
             .navigationTitle("Settings")

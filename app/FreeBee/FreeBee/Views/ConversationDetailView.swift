@@ -53,6 +53,7 @@ struct ConversationDetailView: View {
                     }
                 }
             }
+            if !conversation.lines.isEmpty { EvalSection(conversation: conversation) }
             transcript
         }
         // The title is the first thing in the content, so the bar stays empty.
@@ -113,7 +114,7 @@ struct ConversationDetailView: View {
             HStack(spacing: 8) {
                 ForEach(conversation.speakers.sorted { $0.seconds > $1.seconds }) { speaker in
                     Menu {
-                        if !speaker.isMe || speaker.guessedMe {
+                        if speaker.isMedia != true, !speaker.isMe || speaker.guessedMe {
                             Button("This Is Me", systemImage: "person.crop.circle.badge.checkmark") {
                                 store.processor.identify(speaker.label, in: conversation, asMe: true)
                             }
@@ -123,10 +124,16 @@ struct ConversationDetailView: View {
                                 store.processor.notMe(speaker.label, in: conversation)
                             }
                         }
-                        Button("Name This Speaker…", systemImage: "pencil") {
-                            name = speaker.name ?? ""
-                            naming = speaker
+                        if speaker.isMedia != true {
+                            Button("Name This Speaker…", systemImage: "pencil") {
+                                name = speaker.name ?? ""
+                                naming = speaker
+                            }
                         }
+                        Button(speaker.isMedia == true ? "This Isn't TV or Media" : "This Is TV or Media", systemImage: "tv") {
+                            Task { await store.processor.setMedia(speaker.label, speaker.isMedia != true, in: conversation) }
+                        }
+                        .disabled(store.processor.isRunning)
                     } label: {
                         HStack(spacing: 6) {
                             Circle().fill(color(for: speaker.label)).frame(width: 8, height: 8)
@@ -224,6 +231,10 @@ struct ConversationDetailView: View {
                 }
                 if conversation.stage == .summarized && !conversation.lines.isEmpty && NoteTaker.availability == .available {
                     Button("Summarize Again", systemImage: "sparkles") { Task { await store.processor.resummarize(conversation) } }
+                }
+                Button(conversation.soundsLikeMedia ? "This Wasn't TV or Media" : "This Was All TV or Media", systemImage: "tv") {
+                    let media = !conversation.soundsLikeMedia
+                    Task { await store.processor.setMedia(media, in: conversation) }
                 }
                 if store.processor.hasAudio(conversation) {
                     Button("Transcribe Again", systemImage: "text.word.spacing") { Task { await store.processor.retranscribe(conversation) } }

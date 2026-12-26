@@ -199,3 +199,18 @@ func runsTheModels() async throws {
     // No speech at all.
     #expect(AudioRetention.isFinished(speech: [], through: .distantPast, waiting: []))
 }
+
+@Test func aRatingCarriesNoWordsUnlessShared() throws {
+    func report(shared: Bool) -> EvalReport {
+        EvalReport(
+            id: UUID(), start: t0, build: "2", engine: "Parakeet", speechSeconds: 60, lines: 1, speakers: 2, mediaVoices: 1, todos: 1,
+            guessedMedia: false, isMedia: false, rating: .wrong, reasons: [.media], demo: false, shared: shared,
+            example: .init(title: "zebra title", summary: "zebra summary", todos: ["zebra task"], lines: [.init(speaker: "zebra name", text: "zebra line", media: true)])
+        )
+    }
+    let quiet = String(decoding: try report(shared: false).encoded(), as: UTF8.self)
+    #expect(!quiet.contains("zebra") && !quiet.contains("example"))
+    #expect(quiet.contains("\"rating\":\"wrong\"") && quiet.contains("\"reasons\":[\"media\"]"))
+    let shared = String(decoding: try report(shared: true).encoded(), as: UTF8.self)
+    #expect(shared.components(separatedBy: "zebra").count == 6)
+}

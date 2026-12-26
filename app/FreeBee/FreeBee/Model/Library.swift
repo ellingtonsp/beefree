@@ -99,6 +99,17 @@ final class Conversation {
     var summary: String?
     var topics: [String] = []
     var soundsLikeMedia = false
+    /// What FreeBee decided about media before any correction.
+    var guessedMedia: Bool?
+    /// What the user said about it. Wins over the model.
+    var mediaMark: Bool?
+    var ratingRaw: String?
+    var reasonsRaw: [String] = []
+    /// The user chose to share what was said, as an example.
+    var evalShared = false
+    /// Rated or changed since it was last sent.
+    var evalDirty = false
+    var evalDemo = false
     var notesError: String?
     var failure: String?
     var attempts = 0
@@ -151,6 +162,8 @@ struct SpeakerInfo: Codable, Hashable, Identifiable {
     /// The loudest voice, taken to be the wearer until they say otherwise.
     var guessedMe = false
     var profile: UUID?
+    /// Marked by the user as a TV, a video or music. Its lines stay out of the notes.
+    var isMedia: Bool?
     var centroid: [Float]
     var seconds: Double
     var loudness: Float
@@ -158,6 +171,7 @@ struct SpeakerInfo: Codable, Hashable, Identifiable {
     var id: String { label }
 
     var displayName: String {
+        if isMedia == true { return "TV or Media" }
         if isMe { return "Me" }
         if let name { return name }
         return "Speaker \(number)"

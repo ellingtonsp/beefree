@@ -22,6 +22,7 @@ struct BeeApp: App {
         .modelContainer(store.container)
         .onChange(of: scenePhase, initial: true) { _, phase in
             store.isActive = phase == .active
+            if phase == .active { store.evals.push() }
         }
     }
 }
